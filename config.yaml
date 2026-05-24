@@ -1,0 +1,49 @@
+# pharmaco pipeline configuration.
+# All distances are in angstroms (Å). Override any subset on the command
+# line is not supported; copy this file and pass --config <path>.
+
+query:
+  experimental_method: "X-RAY DIFFRACTION"
+  max_resolution: 3.0          # keep structures resolved to <= this
+  min_ligand_mw: 100.0         # heavy-ligand mass filter (Da); see curation
+  max_structures: 60           # cap to keep runs tractable
+
+fetch:
+  format: pdb                  # 'pdb' (preferred) — entries without a PDB
+                               # file are skipped with a warning
+
+curation:
+  min_heavy_atoms: 6           # below this a HET group is treated as an ion/fragment
+  min_ligand_mw: 100.0         # authoritative MW gate, from the wwPDB CCD
+
+align:
+  rmsd_warn: 3.0               # flag a structure if CA RMSD to reference exceeds this
+  min_ca_atoms: 30             # skip a structure with fewer matched CA atoms
+  min_identity: 0.5            # skip if the aligned region is <this fraction
+                               # identical — rejects non-homologous chains
+                               # (e.g. ectodomain vs. kinase domain)
+
+sites:
+  dbscan_eps: 8.0              # neighbourhood radius for ligand-centroid clustering
+  dbscan_min_samples: 2
+  target_site: auto            # 'auto' | integer cluster id
+
+features:
+  fdef: default                # 'default' = RDKit BaseFeatures.fdef, or a path
+  families:                    # pharmacophore feature families to keep
+    - Donor
+    - Acceptor
+    - Aromatic
+    - Hydrophobe
+    - LumpedHydrophobe
+
+consensus:
+  method: agglomerative        # 'agglomerative' (recommended) | 'dbscan' | 'kmeans'
+  cluster_diameter: 4.0        # agglomerative: max width of a feature cluster (Å);
+                               # gives compact, non-chained pharmacophore points
+  cluster_eps: 2.0             # DBSCAN radius for grouping feature points
+  cluster_min_samples: 2
+  min_support_fraction: 0.5    # keep a consensus feature only if this fraction
+                               # of site ligands contribute to it
+  kmeans_k: auto               # only used when method == kmeans
+  min_radius: 1.0              # floor for the tolerance radius of a feature
