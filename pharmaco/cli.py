@@ -43,9 +43,20 @@ def _build_parser():
     add_common(query_p)
 
     for stage in ("fetch", "curate", "align", "sites", "features",
-                  "consensus", "validate", "export"):
+                  "consensus", "export"):
         sp = sub.add_parser(stage, help=f"stage: {stage} (resumes a run)")
         add_common(sp)
+
+    val_p = sub.add_parser("validate", help="stage: validate (resumes a run)")
+    add_common(val_p)
+    val_p.add_argument("--decoys", help="path to SDF/SMI/CSV of decoys "
+                       "for an external ROC AUC (overrides config)")
+    val_p.add_argument("--tolerance", type=float, default=None,
+                       help="per-feature screening tolerance Å for the AUC "
+                       "(overrides config)")
+    val_p.add_argument("--essential", type=float, default=None,
+                       help="support_fraction threshold for the must-match "
+                       "feature subset (overrides config)")
 
     screen_p = sub.add_parser(
         "screen", help="score a compound library against an exported model"
@@ -66,6 +77,8 @@ def _build_parser():
     screen_p.add_argument("--essential", type=float, default=0.7,
                           help="support_fraction threshold defining the "
                           "must-match feature subset (default: 0.7)")
+    screen_p.add_argument("--poses", help="write top-K aligned poses to "
+                          "this SDF (open alongside reference.pdb in PyMOL)")
     screen_p.add_argument("--config", help="path to a config.yaml")
     screen_p.add_argument("-v", "--verbose", action="store_true",
                           help="debug logging")
@@ -105,6 +118,7 @@ def _run_screen(args, cfg):
         args.library, features, out, cfg,
         limit=args.limit, tolerance=args.tolerance,
         essential_support=args.essential, top=args.top,
+        poses_path=args.poses,
     )
     print(f"\nRanked output: {out}")
     print(f"Top {len(top)} hits:")
@@ -126,6 +140,15 @@ def main(argv=None):
     )
 
     cfg = Config.load(args.config)
+
+    # CLI overrides for validate stage
+    if args.command == "validate":
+        if getattr(args, "decoys", None):
+            cfg.validate.decoys_path = args.decoys
+        if getattr(args, "tolerance", None) is not None:
+            cfg.validate.tolerance = args.tolerance
+        if getattr(args, "essential", None) is not None:
+            cfg.validate.essential_support = args.essential
 
     if args.command == "screen":
         try:

@@ -1,23 +1,28 @@
 """Stage 8 — validate the consensus pharmacophore.
 
-Two complementary checks, computed from the run's own data:
+Three complementary checks:
 
-1. **Leave-one-out recovery.** For each site ligand, the consensus is
+1. **Leave-one-out recovery** — for each site ligand, the consensus is
    rebuilt with that ligand's feature points removed, and the held-out
-   ligand is scored against the rebuilt model. Honest self-consistency:
-   does the model still describe a binder it never saw?
+   ligand is scored against the rebuilt model.
 
-2. **Active-vs-decoy discrimination.** Site ligands (actives) and off-site
-   ligands found during site clustering (decoys — same drug-like molecules,
-   but bound elsewhere) are scored against the full model. ROC AUC
-   summarises how cleanly the model separates them.
+2. **Off-site discrimination** — site ligands (actives) and off-site
+   ligands found during site clustering are scored against the full model.
+   The off-site ligands are "free" decoys but they're still the same
+   drug-like inhibitors — a weak decoy set.
 
-A ligand's score against a model is the fraction of consensus features
-that the ligand satisfies — same family, within the feature's tolerance
-radius.
+3. **External-decoy AUC** (optional) — if a real decoy library is
+   configured (``validate.decoys_path`` or ``--decoys``), actives and
+   decoys are scored *identically* with the same Pharm3D embedding logic
+   ``screen`` uses, and a meaningful ROC AUC is reported.
+
+A ligand's score for (1) and (2) is the fraction of consensus features it
+satisfies geometrically. Scoring for (3) goes through random-conformer
+embedding + pharmacophore fitting — the honest screening procedure.
 """
 
 import logging
+import os
 
 import numpy as np
 
@@ -63,6 +68,85 @@ def _verdict(loo, auc):
         else:
             parts.append("weak active/decoy separation")
     return "; ".join(parts)
+
+
+def _external_decoy_auc(ws, cfg, full_features):
+    """Score the unique site-ligand SMILES vs an external decoy library and
+    return a discrimination dict, or ``None`` if no decoys are configured.
+    """
+    decoys_path = cfg.validate.decoys_path
+    if not decoys_path:
+        return None
+    if not os.path.exists(decoys_path):
+        log.warning("validate: decoys file not found: %s", decoys_path)
+        return None
+
+    from rdkit import Chem, RDConfig
+    from rdkit.Chem import ChemicalFeatures
+
+    from . import screen  # avoids a top-level import cycle
+
+    # Build the same pcophore + factory the `screen` command would.
+    fdef = cfg.features.fdef
+    if fdef in (None, "", "default"):
+        fdef = os.path.join(RDConfig.RDDataDir, "BaseFeatures.fdef")
+    factory = ChemicalFeatures.BuildFeatureFactory(fdef)
+    essential = screen._select_essential(full_features, cfg.validate.essential_support)
+    pcophore = screen._build_pcophore(essential, tolerance=cfg.validate.tolerance)
+    families = [f["family"] for f in essential]
+
+    # Unique site-ligand SMILES as actives.
+    sites = ws.require("sites")
+    site_set = set(sites["site_instances"])
+    ligand_info = ws.require("curate")["ligands"]
+    active_codes = {
+        inst["resname"] for inst in sites["instances"] if inst["idx"] in site_set
+    }
+    actives = [
+        (code, ligand_info[code]["smiles"])
+        for code in sorted(active_codes)
+        if ligand_info.get(code, {}).get("smiles")
+    ]
+    log.info("validate: scoring %d unique actives vs decoys at %s",
+             len(actives), decoys_path)
+
+    def _score(mol):
+        return screen.score_molecule(mol, factory, pcophore, families)["score"]
+
+    active_scores = []
+    for code, smi in actives:
+        mol = Chem.MolFromSmiles(smi)
+        if mol is not None:
+            active_scores.append(_score(mol))
+
+    decoy_scores = []
+    for mol, _name in screen.read_library(decoys_path):
+        decoy_scores.append(_score(mol))
+
+    if not active_scores or not decoy_scores:
+        return None
+
+    auc = None
+    try:
+        from sklearn.metrics import roc_auc_score
+        auc = float(roc_auc_score(
+            [1] * len(active_scores) + [0] * len(decoy_scores),
+            active_scores + decoy_scores,
+        ))
+    except (ValueError, ImportError):
+        pass
+
+    return {
+        "source": "external",
+        "decoys_path": decoys_path,
+        "n_actives": len(active_scores),
+        "n_decoys": len(decoy_scores),
+        "mean_active_score": round(float(np.mean(active_scores)), 3),
+        "mean_decoy_score": round(float(np.mean(decoy_scores)), 3),
+        "roc_auc": round(auc, 3) if auc is not None else None,
+        "tolerance": cfg.validate.tolerance,
+        "essential_support": cfg.validate.essential_support,
+    }
 
 
 def run(ws: Workspace, cfg: Config):
@@ -112,13 +196,21 @@ def run(ws: Workspace, cfg: Config):
             "roc_auc": round(auc, 3) if auc is not None else None,
         }
 
-    verdict = _verdict(loo_mean if loo_mean is not None else 0.0,
-                       discrim["roc_auc"] if discrim else None)
+    # External-decoy AUC if a decoy library is configured.
+    external = _external_decoy_auc(ws, cfg, full_features)
+
+    # Verdict prefers the external AUC when available (more meaningful).
+    auc_for_verdict = (
+        external["roc_auc"] if external and external.get("roc_auc") is not None
+        else (discrim["roc_auc"] if discrim else None)
+    )
+    verdict = _verdict(loo_mean if loo_mean is not None else 0.0, auc_for_verdict)
 
     result = {
         "loo_mean_recovery": round(loo_mean, 3) if loo_mean is not None else None,
         "loo_per_ligand": {str(k): round(v, 3) for k, v in loo_scores.items()},
         "discrimination": discrim,
+        "external_discrimination": external,
         "verdict": verdict,
     }
     ws.set("validate", result)
@@ -130,12 +222,19 @@ def run(ws: Workspace, cfg: Config):
         log.info("validate: too few site ligands for leave-one-out.")
     if discrim:
         log.info(
-            "validate: actives %.2f vs decoys %.2f (%d / %d), AUC %s",
+            "validate: off-site actives %.2f vs decoys %.2f (%d / %d), AUC %s",
             discrim["mean_active_score"], discrim["mean_decoy_score"],
             discrim["n_actives"], discrim["n_decoys"],
             discrim["roc_auc"],
         )
     else:
         log.info("validate: no off-site ligands available for AUC.")
+    if external:
+        log.info(
+            "validate: external actives %.2f vs decoys %.2f (%d / %d), AUC %s",
+            external["mean_active_score"], external["mean_decoy_score"],
+            external["n_actives"], external["n_decoys"],
+            external["roc_auc"],
+        )
     log.info("validate: %s", verdict)
     return result

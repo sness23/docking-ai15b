@@ -62,6 +62,13 @@ class FeaturesConfig:
 
 
 @dataclass
+class ValidateConfig:
+    decoys_path: str | None = None
+    tolerance: float = 1.5
+    essential_support: float = 0.7
+
+
+@dataclass
 class ConsensusConfig:
     method: str = "agglomerative"
     cluster_diameter: float = 4.0
@@ -81,6 +88,7 @@ class Config:
     sites: SitesConfig = field(default_factory=SitesConfig)
     features: FeaturesConfig = field(default_factory=FeaturesConfig)
     consensus: ConsensusConfig = field(default_factory=ConsensusConfig)
+    validate: ValidateConfig = field(default_factory=ValidateConfig)
 
     @classmethod
     def load(cls, path: str | None = None) -> "Config":

@@ -195,6 +195,14 @@ def test_score_against_partial():
     assert validate._score_against(feats, pts) == 0.5
 
 
+def test_external_decoy_auc_none_without_path(tmp_path):
+    """No decoys configured -> the external AUC helper returns None."""
+    ws = Workspace(str(tmp_path / "run")).create()
+    cfg = Config.load("/nonexistent")
+    # No decoys_path configured, no need to populate the rest of the manifest.
+    assert validate._external_decoy_auc(ws, cfg, []) is None
+
+
 def test_verdict_text():
     assert "strong" in validate._verdict(0.85, 0.9)
     assert "weak" in validate._verdict(0.3, 0.5)

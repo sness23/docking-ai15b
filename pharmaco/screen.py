@@ -142,9 +142,16 @@ def _family_coverage(mol, factory, families_needed):
     return sum(1 for fam in families_needed if fam in feats_present) / len(families_needed)
 
 
-def _aligned_rmsd(embedding, atom_match, pcophore):
-    """Kabsch-align matched feature centroids onto the pharmacophore and
-    return the residual RMSD — frame-invariant, unlike raw distances."""
+def _align_embedding(embedding, atom_match, pcophore):
+    """Kabsch-align the embedded conformer into the pharmacophore frame.
+
+    Sets the conformer's positions in place to the aligned coordinates and
+    returns the residual matched-feature RMSD (frame-invariant). After
+    this, the molecule sits in the same coordinate frame as the reference
+    pocket — so it can be loaded next to ``reference.pdb`` in PyMOL.
+    """
+    from rdkit.Geometry import Point3D
+
     conf = embedding.GetConformer()
     mol_pts = np.array(
         [
@@ -165,18 +172,29 @@ def _aligned_rmsd(embedding, atom_match, pcophore):
     if len(mol_pts) < 2:
         return 0.0
     R, mc, rc = _kabsch(mol_pts, pca_pts)
-    moved = (R @ (mol_pts - mc).T).T + rc
-    return float(np.sqrt(((moved - pca_pts) ** 2).sum(axis=1).mean()))
+    # Apply the transform to every atom so the saved pose sits in the pocket.
+    all_pos = np.array([list(conf.GetAtomPosition(i))
+                        for i in range(embedding.GetNumAtoms())])
+    moved_all = (R @ (all_pos - mc).T).T + rc
+    for i, (x, y, z) in enumerate(moved_all):
+        conf.SetAtomPosition(i, Point3D(float(x), float(y), float(z)))
+    # Residual fit RMSD on the matched features.
+    moved_feats = (R @ (mol_pts - mc).T).T + rc
+    return float(np.sqrt(((moved_feats - pca_pts) ** 2).sum(axis=1).mean()))
 
 
 def _try_embed(mol, factory, pcophore):
-    """Run match + embed. Returns ``(embed_ok, fit_rmsd, all_families_match)``."""
+    """Run match + embed. Returns ``(embed_ok, fit_rmsd, all_match, pose)``.
+
+    ``pose`` is the embedded molecule with its conformer aligned into the
+    pharmacophore frame, or ``None`` if embedding failed.
+    """
     from rdkit.Chem import AllChem
     from rdkit.Chem.Pharm3D import EmbedLib
 
     can_match, all_matches = EmbedLib.MatchPharmacophoreToMol(mol, factory, pcophore)
     if not can_match:
-        return False, None, False
+        return False, None, False, None
     try:
         failed, _, matched, _ = EmbedLib.MatchPharmacophore(
             all_matches,
@@ -186,23 +204,29 @@ def _try_embed(mol, factory, pcophore):
             useDirs=False,
         )
     except Exception:
-        return False, None, True
+        return False, None, True, None
     if failed:
-        return False, None, True
+        return False, None, True, None
     atom_match = [list(x.GetAtomIds()) for x in matched]
     try:
         _, embeddings, _ = EmbedLib.EmbedPharmacophore(
             mol, atom_match, pcophore, count=1, silent=True,
         )
     except Exception:
-        return False, None, True
+        return False, None, True, None
     if not embeddings:
-        return False, None, True
-    return True, _aligned_rmsd(embeddings[0], atom_match, pcophore), True
+        return False, None, True, None
+    fit_rmsd = _align_embedding(embeddings[0], atom_match, pcophore)
+    return True, fit_rmsd, True, embeddings[0]
 
 
-def score_molecule(mol, factory, pcophore, full_families):
-    """Score one molecule against the pharmacophore. Returns a dict."""
+def score_molecule(mol, factory, pcophore, full_families, return_pose=False):
+    """Score one molecule against the pharmacophore.
+
+    Returns a result dict; if ``return_pose`` is True, returns
+    ``(dict, pose_mol_or_None)`` instead. The pose is the embedded molecule
+    aligned into the pharmacophore frame, suitable for SDF output.
+    """
     from rdkit import Chem
     from rdkit.Chem import AllChem, Descriptors
 
@@ -217,14 +241,14 @@ def score_molecule(mol, factory, pcophore, full_families):
     try:
         m = Chem.AddHs(mol)
         if AllChem.EmbedMolecule(m, randomSeed=0xC0FFEE) < 0:
-            return blank
+            return (blank, None) if return_pose else blank
     except Exception:
-        return blank
+        return (blank, None) if return_pose else blank
     if m.GetNumConformers() == 0:
-        return blank
+        return (blank, None) if return_pose else blank
 
     coverage = _family_coverage(m, factory, full_families)
-    embed_ok, fit_rmsd, all_match = _try_embed(m, factory, pcophore)
+    embed_ok, fit_rmsd, all_match, pose = _try_embed(m, factory, pcophore)
 
     if embed_ok:
         # Penalise large residual fit RMSD; full credit at ≤1 Å, zero at ≥3 Å.
@@ -235,7 +259,7 @@ def score_molecule(mol, factory, pcophore, full_families):
     else:
         score = 0.1 * coverage
 
-    return {
+    row = {
         "smiles": smiles,
         "n_atoms": n_atoms,
         "mol_weight": round(mw, 1),
@@ -245,6 +269,7 @@ def score_molecule(mol, factory, pcophore, full_families):
         "fit_rmsd": round(fit_rmsd, 3) if fit_rmsd is not None else None,
         "score": round(score, 3),
     }
+    return (row, pose) if return_pose else row
 
 
 # ----------------------------------------------------------------- runner
@@ -285,9 +310,37 @@ def _select_essential(features, support_threshold, min_spread=2.5,
     return chosen
 
 
+def _write_poses(rows_with_poses, path, top):
+    """Write the top-K aligned poses (where embed_ok) to an SDF file."""
+    from rdkit.Chem import SDWriter
+
+    writer = SDWriter(path)
+    n_written = 0
+    try:
+        for row, pose in rows_with_poses:
+            if n_written >= top:
+                break
+            if pose is None or not row.get("embed_ok"):
+                continue
+            pose.SetProp("_Name", str(row["name"]))
+            pose.SetProp("pharmaco_rank", str(row["rank"]))
+            pose.SetProp("pharmaco_score", f"{row['score']:.3f}")
+            if row.get("fit_rmsd") is not None:
+                pose.SetProp("pharmaco_fit_rmsd", f"{row['fit_rmsd']:.3f}")
+            pose.SetProp("pharmaco_family_coverage",
+                         f"{row['family_coverage']:.3f}")
+            pose.SetProp("original_smiles", row["smiles"])
+            writer.write(pose)
+            n_written += 1
+    finally:
+        writer.close()
+    return n_written
+
+
 def run(library_path, features, output_csv, cfg: Config,
-        limit=None, tolerance=1.5, essential_support=0.7, top=10):
-    """Screen a library; write a ranked CSV; return the top-N rows."""
+        limit=None, tolerance=1.5, essential_support=0.7, top=10,
+        poses_path=None):
+    """Screen a library; write a ranked CSV; optionally save top poses as SDF."""
     from rdkit import RDConfig
     from rdkit.Chem import ChemicalFeatures
 
@@ -305,28 +358,36 @@ def run(library_path, features, output_csv, cfg: Config,
         len(features), len(essential), essential_support, tolerance,
     )
 
-    results = []
+    results = []  # (row, pose_or_None)
     started = time.time()
+    want_poses = poses_path is not None
     for i, (mol, name) in enumerate(read_library(library_path), start=1):
         if limit and i > limit:
             break
-        row = score_molecule(mol, factory, pcophore, full_families)
+        out = score_molecule(mol, factory, pcophore, full_families,
+                              return_pose=want_poses)
+        row, pose = (out if want_poses else (out, None))
         row["name"] = name or f"mol_{i}"
-        results.append(row)
+        results.append((row, pose))
         if i % 100 == 0:
             log.info("  scored %d molecules (%.1fs)", i, time.time() - started)
 
-    results.sort(key=lambda r: -r["score"])
-    for rank, r in enumerate(results, start=1):
-        r["rank"] = rank
+    results.sort(key=lambda r: -r[0]["score"])
+    for rank, (row, _) in enumerate(results, start=1):
+        row["rank"] = rank
 
     cols = ["rank", "name", "score", "embed_ok", "all_families_match",
             "family_coverage", "fit_rmsd", "mol_weight", "n_atoms", "smiles"]
     with open(output_csv, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=cols)
         w.writeheader()
-        for r in results:
-            w.writerow({k: r.get(k) for k in cols})
+        for row, _ in results:
+            w.writerow({k: row.get(k) for k in cols})
     log.info("screen: wrote %d rows to %s (in %.1fs)",
              len(results), output_csv, time.time() - started)
-    return results[:top]
+
+    if poses_path:
+        n_poses = _write_poses(results, poses_path, top)
+        log.info("screen: wrote %d aligned pose(s) to %s", n_poses, poses_path)
+
+    return [row for row, _ in results[:top]]

@@ -93,6 +93,29 @@ that successfully embed score ≥ 0.5; the rest rank by family coverage.
 Tunable:
 - `--tolerance` (default 1.5 Å) — per-feature screening slack
 - `--essential` (default 0.7) — support_fraction threshold seeding the subset
+- `--poses hits.sdf` — write top-K **aligned** poses; each pose's conformer
+  sits in the pocket frame so you can inspect it in PyMOL:
+
+  ```bash
+  pharmaco screen mylib.smi --workdir runs/P00533 --poses hits.sdf --top 20
+  pymol runs/P00533/output/view_pharmacophore.pml hits.sdf
+  ```
+
+## Validation with real decoys
+
+`validate` reports leave-one-out recovery automatically. For a meaningful
+**ROC AUC**, supply an external decoy library (DUD-E decoys, random ChEMBL
+inactives, etc.):
+
+```bash
+pharmaco validate --workdir runs/P00533 --decoys path/to/decoys.smi
+```
+
+Actives (the unique site-ligand SMILES) and decoys are scored identically
+with the same Pharm3D logic `screen` uses, so the AUC reflects what an
+unbiased prospective screen would see. The result lands in the manifest as
+`validate.external_discrimination` and in `pharmacophore.json` meta after
+the next `export`.
 
 ## Configuration
 

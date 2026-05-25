@@ -37,6 +37,15 @@ features:
     - Hydrophobe
     - LumpedHydrophobe
 
+validate:
+  decoys_path: null            # path to SDF/SMI/CSV of external decoys; if
+                               # set, validate also reports an actives-vs-
+                               # decoys ROC AUC scored with the same Pharm3D
+                               # logic the `screen` command uses
+  tolerance: 1.5               # per-feature screening slack (Å) for the AUC
+  essential_support: 0.7       # support_fraction threshold for the must-match
+                               # feature subset used in scoring
+
 consensus:
   method: agglomerative        # 'agglomerative' (recommended) | 'dbscan' | 'kmeans'
   cluster_diameter: 4.0        # agglomerative: max width of a feature cluster (Å);
