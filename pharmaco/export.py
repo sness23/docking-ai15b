@@ -147,6 +147,7 @@ def run(ws: Workspace, cfg: Config):
         meta["validation"] = {
             "loo_mean_recovery": val.get("loo_mean_recovery"),
             "discrimination": val.get("discrimination"),
+            "external_discrimination": val.get("external_discrimination"),
             "verdict": val.get("verdict"),
         }
 

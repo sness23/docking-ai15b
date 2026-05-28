@@ -71,14 +71,23 @@ def _verdict(loo, auc):
 
 
 def _external_decoy_auc(ws, cfg, full_features):
-    """Score the unique site-ligand SMILES vs an external decoy library and
-    return a discrimination dict, or ``None`` if no decoys are configured.
+    """Score actives vs decoys and return a discrimination dict, or ``None``.
+
+    Actives default to the workspace's unique site-ligand SMILES. Set
+    ``cfg.validate.actives_path`` to use an external actives library
+    instead (e.g. DUD-E benchmarks).
     """
+    import time
+
     decoys_path = cfg.validate.decoys_path
     if not decoys_path:
         return None
     if not os.path.exists(decoys_path):
         log.warning("validate: decoys file not found: %s", decoys_path)
+        return None
+    actives_path = cfg.validate.actives_path
+    if actives_path and not os.path.exists(actives_path):
+        log.warning("validate: actives file not found: %s", actives_path)
         return None
 
     from rdkit import Chem, RDConfig
@@ -95,33 +104,48 @@ def _external_decoy_auc(ws, cfg, full_features):
     pcophore = screen._build_pcophore(essential, tolerance=cfg.validate.tolerance)
     families = [f["family"] for f in essential]
 
-    # Unique site-ligand SMILES as actives.
-    sites = ws.require("sites")
-    site_set = set(sites["site_instances"])
-    ligand_info = ws.require("curate")["ligands"]
-    active_codes = {
-        inst["resname"] for inst in sites["instances"] if inst["idx"] in site_set
-    }
-    actives = [
-        (code, ligand_info[code]["smiles"])
-        for code in sorted(active_codes)
-        if ligand_info.get(code, {}).get("smiles")
-    ]
-    log.info("validate: scoring %d unique actives vs decoys at %s",
-             len(actives), decoys_path)
-
     def _score(mol):
         return screen.score_molecule(mol, factory, pcophore, families)["score"]
 
+    # --- score actives ---
     active_scores = []
-    for code, smi in actives:
-        mol = Chem.MolFromSmiles(smi)
-        if mol is not None:
+    started = time.time()
+    if actives_path:
+        log.info("validate: scoring actives from %s", actives_path)
+        for i, (mol, _name) in enumerate(screen.read_library(actives_path), start=1):
+            if cfg.validate.limit_actives and i > cfg.validate.limit_actives:
+                break
             active_scores.append(_score(mol))
+            if i % 100 == 0:
+                log.info("  scored %d actives (%.0fs)", i, time.time() - started)
+        active_source = actives_path
+    else:
+        sites = ws.require("sites")
+        site_set = set(sites["site_instances"])
+        ligand_info = ws.require("curate")["ligands"]
+        active_codes = {
+            inst["resname"] for inst in sites["instances"] if inst["idx"] in site_set
+        }
+        log.info("validate: scoring %d unique workspace actives", len(active_codes))
+        for code in sorted(active_codes):
+            smi = ligand_info.get(code, {}).get("smiles")
+            if not smi:
+                continue
+            mol = Chem.MolFromSmiles(smi)
+            if mol is not None:
+                active_scores.append(_score(mol))
+        active_source = "workspace site ligands"
 
+    # --- score decoys ---
     decoy_scores = []
-    for mol, _name in screen.read_library(decoys_path):
+    decoy_started = time.time()
+    log.info("validate: scoring decoys from %s", decoys_path)
+    for i, (mol, _name) in enumerate(screen.read_library(decoys_path), start=1):
+        if cfg.validate.limit_decoys and i > cfg.validate.limit_decoys:
+            break
         decoy_scores.append(_score(mol))
+        if i % 1000 == 0:
+            log.info("  scored %d decoys (%.0fs)", i, time.time() - decoy_started)
 
     if not active_scores or not decoy_scores:
         return None
@@ -138,6 +162,7 @@ def _external_decoy_auc(ws, cfg, full_features):
 
     return {
         "source": "external",
+        "actives_source": active_source,
         "decoys_path": decoys_path,
         "n_actives": len(active_scores),
         "n_decoys": len(decoy_scores),

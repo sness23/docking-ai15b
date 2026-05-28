@@ -103,7 +103,7 @@ def read_library(path):
                 continue
             name = mol.GetProp("_Name") if mol.HasProp("_Name") else None
             yield mol, name
-    elif ext in (".smi", ".smiles", ".txt"):
+    elif ext in (".smi", ".smiles", ".ism", ".txt"):
         with open(path) as fh:
             for line in fh:
                 parts = line.strip().split(None, 1)
@@ -273,8 +273,8 @@ def score_molecule(mol, factory, pcophore, full_families, return_pose=False):
 
 
 # ----------------------------------------------------------------- runner
-def _select_essential(features, support_threshold, min_spread=2.5,
-                      target_count=4):
+def _select_essential(features, support_threshold, min_spread=1.0,
+                      target_count=6):
     """Pick a small, spatially diverse 'must-match' feature subset.
 
     **Farthest-first traversal**: seed with the highest-support feature

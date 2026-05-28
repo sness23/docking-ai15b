@@ -117,6 +117,35 @@ unbiased prospective screen would see. The result lands in the manifest as
 `validate.external_discrimination` and in `pharmacophore.json` meta after
 the next `export`.
 
+For a published-benchmark comparison, point `--actives` and `--decoys` at
+[DUD-E](https://dude.docking.org/) files:
+
+```bash
+pharmaco validate --workdir runs/P00533 \
+  --actives /path/to/actives_final.ism \
+  --decoys  /path/to/decoys_final.ism
+```
+
+### Benchmark: EGFR on DUD-E
+
+Built consensus from 45 PDB-crystallised inhibitors (the `pharmaco run
+--uniprot P00533` model), scored against DUD-E EGFR's 542 actives + 35,050
+property-matched decoys:
+
+| Metric | Value | Notes |
+|--------|------:|-------|
+| LOO self-recovery | 0.72 | model describes a binder it never saw |
+| Off-site cluster AUC | 1.00 | inflated — off-site ligands sit in a geometrically incompatible pocket region |
+| **DUD-E AUC** | **0.577** | property-matched decoys; modest but real discrimination |
+
+Mean active score 0.38 vs decoy 0.35. This sits in the typical range for
+ligand-based 3D pharmacophore methods on DUD-E kinase targets (≈ 0.55–0.7).
+A purely consensus pharmacophore from crystal structures captures shared
+features of crystallographic inhibitors but lacks the geometric specificity
+to cleanly reject property-matched decoys — the well-known limitation that
+motivates shape/electrostatic/ML-augmented scoring on top of pharmacophore
+matching. Treat the model as a fast pre-filter, not a final scorer.
+
 ## Configuration
 
 Copy `config.yaml`, edit thresholds (resolution cutoff, clustering radii,

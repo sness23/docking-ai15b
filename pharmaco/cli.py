@@ -49,8 +49,14 @@ def _build_parser():
 
     val_p = sub.add_parser("validate", help="stage: validate (resumes a run)")
     add_common(val_p)
-    val_p.add_argument("--decoys", help="path to SDF/SMI/CSV of decoys "
+    val_p.add_argument("--decoys", help="path to SDF/SMI/CSV/ISM of decoys "
                        "for an external ROC AUC (overrides config)")
+    val_p.add_argument("--actives", help="path to an external actives "
+                       "library (e.g. DUD-E); replaces workspace actives")
+    val_p.add_argument("--limit-actives", type=int, default=None,
+                       help="cap on actives processed (default: all)")
+    val_p.add_argument("--limit-decoys", type=int, default=None,
+                       help="cap on decoys processed (default: all)")
     val_p.add_argument("--tolerance", type=float, default=None,
                        help="per-feature screening tolerance Å for the AUC "
                        "(overrides config)")
@@ -145,6 +151,12 @@ def main(argv=None):
     if args.command == "validate":
         if getattr(args, "decoys", None):
             cfg.validate.decoys_path = args.decoys
+        if getattr(args, "actives", None):
+            cfg.validate.actives_path = args.actives
+        if getattr(args, "limit_actives", None) is not None:
+            cfg.validate.limit_actives = args.limit_actives
+        if getattr(args, "limit_decoys", None) is not None:
+            cfg.validate.limit_decoys = args.limit_decoys
         if getattr(args, "tolerance", None) is not None:
             cfg.validate.tolerance = args.tolerance
         if getattr(args, "essential", None) is not None:

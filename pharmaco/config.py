@@ -64,6 +64,9 @@ class FeaturesConfig:
 @dataclass
 class ValidateConfig:
     decoys_path: str | None = None
+    actives_path: str | None = None
+    limit_actives: int | None = None
+    limit_decoys: int | None = None
     tolerance: float = 1.5
     essential_support: float = 0.7
 
